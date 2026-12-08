@@ -1,0 +1,86 @@
+name: Build LumaPlay APK
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract uploaded ZIP if needed
+        run: |
+          if [ ! -f settings.gradle.kts ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Extracting $ZIP_FILE..."
+              unzip -o -q "$ZIP_FILE" -d _extracted_src
+              INNER_DIR=$(find _extracted_src -maxdepth 3 -name "settings.gradle.kts" -exec dirname {} \; | head -n 1)
+              if [ -n "$INNER_DIR" ]; then
+                cp -rf "$INNER_DIR"/. .
+              else
+                echo "Error: settings.gradle.kts not found inside ZIP"
+                exit 1
+              fi
+              rm -rf _extracted_src
+            else
+              echo "Error: No settings.gradle.kts or .zip project found in repo"
+              exit 1
+            fi
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK_MGR=$(find "$SDK_DIR" -name "sdkmanager" -type f 2>/dev/null | head -n 1)
+          if [ -n "$SDK_MGR" ]; then
+            yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Prepare debug keystore and .env.example
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+          if [ ! -f .env.example ]; then
+            touch .env.example
+          fi
+
+      - name: Build Debug APK
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+          else
+            gradle assembleDebug --no-daemon -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+          fi
+
+      - name: Upload LumaPlay APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaPlay-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
